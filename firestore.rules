@@ -1,0 +1,187 @@
+rules_version = '2';
+// Hak akses Familia. Aplikasi KBT hanya punya Kepala dan Anggota; setiap pengguna hanya membaca ruangnya sendiri (NFR-02);
+// riwayat versi, audit, dan berkas bersifat append-only.
+// Superrole terpisah total: hanya membaca data simulasi (stats/* dan bi_*), tidak ada data aplikasi.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function role() { return me().role; }
+    function isSuper() { return signedIn() && role() == 'superrole'; }
+    function isKepalaOf(r) { return signedIn() && role() == 'kepala' && me().id_ruang == r; }
+    function isMemberOf(r) { return signedIn() && role() in ['kepala', 'anggota'] && me().status == 'Aktif' && me().id_ruang == r; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    // Pendaftaran mandiri: Kepala membuat ruang R-<6 huruf uid>; Anggota mulai "Menunggu" tanpa ruang.
+    function selfSignup(uid) {
+      let d = request.resource.data;
+      return signedIn() && request.auth.uid == uid && d.uid == uid && d.email.lower() == myEmail() && d.nama is string && d.nama.size() <= 100
+        && ((d.role == 'kepala' && d.status == 'Aktif' && d.id_ruang == 'R-' + uid[0:6].upper())
+          || (d.role == 'anggota' && d.status == 'Menunggu' && d.id_ruang == null && !('akses' in d)));
+    }
+    function gabung(uid) { return get(/databases/$(database)/documents/gabung/$(uid)).data; }
+    function akses(k) { return role() == 'kepala' || me().get('akses', {}).get(k, false) == true; }
+
+    function kategoriSah(k) { return k in ['Silsilah', 'Dokumen', 'Aset', 'Kenangan']; }
+    // Ditulis per kategori supaya kueri daftar milik Anggota (kategori == ...) bisa dibuktikan aturan.
+    function aksesKategori(k) {
+      return (k == 'Silsilah' && akses('Silsilah')) || (k == 'Dokumen' && akses('Dokumen')) || (k == 'Aset' && akses('Aset')) || (k == 'Kenangan' && akses('Kenangan'));
+    }
+    // Kepala, atau Anggota aktif bila dibagikan dan kategorinya diizinkan. Data tanpa kedua kolom itu hanya untuk Kepala.
+    function bolehBaca(d) {
+      return isKepalaOf(d.id_ruang) || (isMemberOf(d.id_ruang) && d.get('visibilitas', '') == 'Dibagikan' && aksesKategori(d.get('kategori', '')));
+    }
+
+    function visibilitasSah(v) { return v in ['Dibagikan', 'Hanya Kepala']; }
+    function hanyaVisibilitas() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visibilitas']) && visibilitasSah(request.resource.data.visibilitas);
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isMemberOf(resource.data.id_ruang));
+      allow create: if selfSignup(uid)
+        || (signedIn() && role() == 'kepala' && request.resource.data.role == 'anggota' && request.resource.data.id_ruang == me().id_ruang);
+      allow update: if (isKepalaOf(resource.data.id_ruang) && resource.data.role == 'anggota'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['akses', 'status'])
+            && resource.data.status in ['Aktif', 'Nonaktif'] && request.resource.data.status in ['Aktif', 'Nonaktif'])
+        // Kepala menyetujui anggota yang meminta bergabung lewat email-nya
+        || (signedIn() && role() == 'kepala' && resource.data.role == 'anggota' && resource.data.status == 'Menunggu'
+            && gabung(uid).email_kepala == myEmail()
+            && request.resource.data.id_ruang == me().id_ruang && request.resource.data.status == 'Aktif'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['id_ruang', 'status', 'akses']));
+    }
+
+    match /gabung/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || resource.data.email_kepala == myEmail());
+      // email harus terverifikasi, karena Kepala mengenali calon Anggota dari emailnya
+      allow create, update: if (signedIn() && request.auth.uid == uid && request.auth.token.email_verified == true && me().status == 'Menunggu'
+          && request.resource.data.uid == uid && request.resource.data.status == 'Diproses'
+          && request.resource.data.email == myEmail() && request.resource.data.nama == me().nama && request.resource.data.keterangan.size() <= 200
+          && request.resource.data.email_kepala is string && request.resource.data.email_kepala != myEmail())
+        || (signedIn() && role() == 'kepala' && resource != null && resource.data.email_kepala == myEmail()
+          && request.resource.data.status in ['Disetujui', 'Ditolak']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'diputus']));
+    }
+
+    match /arsip/{id} {
+      function arsipSah() {
+        let d = request.resource.data;
+        return d.id_arsip == id && kategoriSah(d.kategori) && visibilitasSah(d.visibilitas)
+          && d.get('judul', '').size() <= 200 && d.get('anggota_terkait', '').size() <= 200 && d.get('lokasi', '').size() <= 200
+          && d.get('pemegang', '').size() <= 200 && d.get('catatan', '').size() <= 2000;
+      }
+      allow read: if bolehBaca(resource.data);
+      // transaksi simpan memeriksa dulu apakah slotnya masih kosong
+      allow get: if signedIn() && role() == 'kepala' && resource == null && id.matches(me().id_ruang + '-.*');
+      // satu slot = satu id, jadi dua perangkat tidak bisa membuat dua arsip untuk slot yang sama
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && arsipSah()
+        && id == request.resource.data.id_ruang + '-' + request.resource.data.id_slot;
+      allow update: if isKepalaOf(resource.data.id_ruang) && arsipSah()
+        && request.resource.data.id_ruang == resource.data.id_ruang && request.resource.data.id_slot == resource.data.id_slot;
+    }
+    match /pengajuan/{id} {
+      allow read: if bolehBaca(resource.data);
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && request.resource.data.id_versi == id
+        && visibilitasSah(request.resource.data.visibilitas) && kategoriSah(request.resource.data.kategori);
+      // riwayat tetap append-only; hanya pilihan "Dibagikan / Hanya Kepala" yang bisa diganti
+      allow update: if isKepalaOf(resource.data.id_ruang) && hanyaVisibilitas();
+    }
+
+    // Data asuransi per versi. Nomor polis lengkap dan nilai pertanggungan dipisah, karena aturan tidak bisa menyembunyikan
+    // sebagian kolom: Anggota hanya mendapat nomor tersamar, dan nilai hanya dengan akses NilaiAset.
+    match /asuransi/{idVersi} {
+      function sah() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['id_versi', 'id_arsip', 'id_ruang', 'visibilitas', 'jenis', 'penyedia', 'nomor_samar', 'mulai', 'berakhir', 'penerima', 'kontak', 'keperluan'])
+          && d.id_versi == idVersi && visibilitasSah(d.visibilitas)
+          && d.jenis in ['Kesehatan', 'Jiwa', 'Lainnya'] && d.keperluan in ['Sakit', 'Meninggal dunia', 'Umum']
+          && d.nomor_samar is string && d.nomor_samar.size() <= 9 // titik samar + 4 karakter terakhir
+          && d.penyedia is string && d.penyedia.size() <= 100 && d.kontak is string && d.kontak.size() <= 120
+          && d.penerima is string && d.penerima.size() <= 60 && d.mulai is string && d.mulai.size() <= 10
+          && d.berakhir is string && d.berakhir.size() <= 10
+          && getAfter(/databases/$(database)/documents/pengajuan/$(idVersi)).data.id_ruang == d.id_ruang;
+      }
+      allow read: if isKepalaOf(resource.data.id_ruang)
+        || (isMemberOf(resource.data.id_ruang) && akses('Dokumen') && resource.data.visibilitas == 'Dibagikan');
+      // arsip lama di slot asuransi bisa belum punya data polis
+      allow get: if signedIn() && role() == 'kepala' && resource == null;
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && sah();
+      allow update: if isKepalaOf(resource.data.id_ruang) && hanyaVisibilitas();
+
+      match /rahasia/{x} {
+        function induk() { return get(/databases/$(database)/documents/asuransi/$(idVersi)).data; }
+        allow read: if isKepalaOf(induk().id_ruang)
+          || (x == 'nilai' && isMemberOf(induk().id_ruang) && akses('Dokumen') && akses('NilaiAset') && induk().visibilitas == 'Dibagikan');
+        allow create: if isKepalaOf(request.resource.data.id_ruang)
+          && getAfter(/databases/$(database)/documents/asuransi/$(idVersi)).data.id_ruang == request.resource.data.id_ruang
+          && ((x == 'nomor' && request.resource.data.keys().hasOnly(['id_ruang', 'nomor']) && request.resource.data.nomor is string && request.resource.data.nomor.size() <= 60)
+            || (x == 'nilai' && request.resource.data.keys().hasOnly(['id_ruang', 'nilai']) && (request.resource.data.nilai == null || request.resource.data.nilai is number)));
+      }
+    }
+
+    match /permintaan/{id} {
+      allow read: if isMemberOf(resource.data.id_ruang);
+      allow create: if isMemberOf(request.resource.data.id_ruang) && role() == 'anggota'
+        && request.resource.data.uid == request.auth.uid && request.resource.data.nama == me().nama && request.resource.data.status == 'Diproses'
+        && request.resource.data.keperluan.size() <= 200 && request.resource.data.pesan.size() <= 1000;
+      allow update: if isKepalaOf(resource.data.id_ruang);
+    }
+
+    match /audit/{id} {
+      // pembukaan dan unduhan Anggota hanya ditulis server (firebase-admin), supaya tidak bisa dipalsukan
+      allow read: if isKepalaOf(resource.data.id_ruang);
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && request.resource.data.uid == request.auth.uid && request.resource.data.nama == me().nama;
+    }
+
+    match /resep/{id} {
+      function resepSah() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['id', 'id_ruang', 'nama', 'dari', 'asal', 'durasi', 'porsi', 'rasa', 'bahan', 'langkah', 'pesan', 'id_foto'])
+          && d.id == id && d.nama is string && d.nama.size() > 0 && d.nama.size() <= 100
+          && d.bahan is list && d.bahan.size() <= 60 && d.langkah is list && d.langkah.size() <= 60
+          && d.pesan is string && d.pesan.size() <= 1000;
+      }
+      allow read: if isMemberOf(resource.data.id_ruang) && akses('Kenangan');
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && resepSah();
+      allow update: if isKepalaOf(resource.data.id_ruang) && request.resource.data.id_ruang == resource.data.id_ruang && resepSah();
+      allow delete: if isKepalaOf(resource.data.id_ruang);
+    }
+
+    // Berkas asli: potongan ditulis lebih dulu, metadata paling akhir. Setelah metadata ada, isinya terkunci (kecuali visibilitas).
+    // Anggota hanya membaca metadata; isinya hanya lewat route unduh yang memberi watermark.
+    match /berkas/{id} {
+      function berkasSah() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['id_berkas', 'id_ruang', 'id_arsip', 'id_versi', 'nama', 'mime', 'ukuran', 'jumlah_bagian', 'diunggah_oleh', 'waktu', 'visibilitas', 'kategori', 'id_resep'])
+          && visibilitasSah(d.get('visibilitas', 'Dibagikan')) && kategoriSah(d.get('kategori', 'Dokumen'))
+          && d.id_berkas == id && d.diunggah_oleh == request.auth.uid
+          && d.mime in ['application/pdf', 'image/jpeg', 'image/png']
+          && d.nama is string && d.nama.size() > 0 && d.nama.size() <= 200
+          && d.ukuran is int && d.ukuran > 0 && d.ukuran <= 5 * 1024 * 1024
+          && d.jumlah_bagian is int && d.jumlah_bagian > 0 && d.jumlah_bagian <= 10;
+      }
+      // Berkas lama tanpa kolom kategori tidak bisa dibaca Anggota lewat SDK; unduhannya tetap jalan karena diperiksa server.
+      allow read: if isKepalaOf(resource.data.id_ruang)
+        || (isMemberOf(resource.data.id_ruang) && resource.data.get('visibilitas', 'Dibagikan') == 'Dibagikan' && akses(resource.data.get('kategori', '')));
+      allow create: if isKepalaOf(request.resource.data.id_ruang) && berkasSah();
+      allow update: if isKepalaOf(resource.data.id_ruang) && hanyaVisibilitas();
+      // hanya foto resep; berkas arsip tidak bisa dihapus
+      allow delete: if isKepalaOf(resource.data.id_ruang) && resource.data.get('id_resep', '') != '';
+
+      match /bagian/{n} {
+        function belumTerbit() { return !exists(/databases/$(database)/documents/berkas/$(id)); }
+        allow read: if isKepalaOf(resource.data.id_ruang);
+        allow create: if isKepalaOf(request.resource.data.id_ruang) && belumTerbit()
+          && request.resource.data.keys().hasOnly(['id_ruang', 'n', 'data'])
+          && request.resource.data.data is string && request.resource.data.data.size() <= 700 * 1024;
+        // pembersihan unggahan gagal dan foto resep yang sudah dihapus metadatanya
+        allow delete: if isKepalaOf(resource.data.id_ruang) && belumTerbit();
+      }
+    }
+
+    // ---- BI kuliah: data simulasi, hanya ditulis `pnpm seed` ----
+    match /stats/{id} { allow read: if isSuper(); }
+    match /bi_arsip/{id} { allow read: if isSuper(); }
+    match /bi_pengajuan/{id} { allow read: if isSuper(); }
+    match /bi_pemeriksaan/{id} { allow read: if isSuper(); }
+  }
+}

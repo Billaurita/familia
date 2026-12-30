@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+/* Layar laptop pendek (mis. 1920x1080 dengan scaling Windows 125-150%): rapatkan jarak vertikal. */
+@custom-variant short (@media (max-height: 820px));
+
+/* Token dari Figma "00 Design System, Familia" */
+@theme {
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+
+  --color-primary-50: #eef5ff;
+  --color-primary-100: #d9e8ff;
+  --color-primary-200: #b3d1ff;
+  --color-primary-300: #7fb2ff;
+  --color-primary-500: #2f7bf5;
+  --color-primary-600: #1f63d6;
+  --color-primary-700: #1a4fa8;
+  --color-primary-900: #0f2a5c;
+
+  --color-neutral-0: #ffffff;
+  --color-neutral-50: #f6f8fc;
+  --color-neutral-100: #edf1f7;
+  --color-neutral-200: #dde3ee;
+  --color-neutral-400: #98a2b3;
+  --color-neutral-600: #5b6475;
+  --color-neutral-900: #1b2333;
+
+  --color-accent-sky: #4cc3f0;
+  --color-accent-green: #3dbe84;
+  --color-accent-yellow: #ffc83d;
+  --color-accent-orange: #ff8a3d;
+  --color-accent-red: #ef5a5a;
+
+  --color-approved: #1a9e5c;
+  --color-approved-bg: #e6f7ee;
+  --color-revision: #d9480f;
+  --color-revision-bg: #ffeee3;
+  --color-pending: #a86a00;
+  --color-pending-bg: #fff4d6;
+  --color-empty: #5b6475;
+  --color-empty-bg: #edf1f7;
+
+  --color-silsilah: #2f7bf5;
+  --color-dokumen: #14a6c7;
+  --color-aset: #f2a900;
+  --color-kenangan: #ff7a45;
+
+  --shadow-card: 0 8px 24px rgb(26 64 140 / 0.08);
+}
+
+body {
+  background: var(--color-neutral-50);
+  color: var(--color-neutral-900);
+  font-family: var(--font-sans);
+}

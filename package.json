@@ -1,0 +1,38 @@
+{
+  "name": "familia",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "prepare-data": "python scripts/prepare_data.py",
+    "seed": "node --env-file-if-exists=.env.local scripts/seed.mjs",
+    "bersihkan-demo": "node --env-file-if-exists=.env.local scripts/bersihkan-demo.mjs",
+    "lengkapi-arsip": "node --env-file-if-exists=.env.local scripts/lengkapi-arsip.mjs",
+    "selfcheck": "node scripts/selfcheck.mts",
+    "rules:deploy": "npx -y firebase-tools deploy --only firestore",
+    "rulescheck": "npx -y firebase-tools@14 emulators:exec --only auth,firestore --project demo-familia \"node scripts/rulescheck.mjs && node scripts/alurcheck.mjs\""
+  },
+  "dependencies": {
+    "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
+    "next": "16.5.3",
+    "pdf-lib": "^1.17.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-icons": "^5.7.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.3",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  },
+  "packageManager": "pnpm@10.28.0"
+}
