@@ -1,3 +1,6 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+# jose 6 hanya ESM dan tidak bisa di-require() di server Vercel, sehingga firebase-admin/auth gagal dimuat (semua /api membalas 500).
+overrides:
+  "jwks-rsa>jose": ^5.10.0

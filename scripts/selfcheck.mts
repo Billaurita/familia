@@ -627,6 +627,11 @@ K03|Kenangan|3|Tradisi & Acara Keluarga`,
   // email izin BI tidak boleh masuk bundel browser lagi
   assert.doesNotMatch(readFileSync(new URL("../next.config.ts", import.meta.url), "utf8"), /ALLOWED_EMAILS/);
 }
+// ---- firebase-admin bisa dimuat di server Vercel, yang menolak require() atas paket ESM ----
+{
+  const h = spawnSync(process.execPath, ["--no-experimental-require-module", "-e", "require('firebase-admin/auth'); require('firebase-admin/firestore')"], { encoding: "utf8" });
+  assert.equal(h.status, 0, h.stderr);
+}
 // ---- Asuransi ----
 {
   assert.equal(samarkanNomor("AXA-2024-0098-7654"), "•••• 7654");
